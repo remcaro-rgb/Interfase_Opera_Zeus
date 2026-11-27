@@ -73,6 +73,7 @@
       <div class="menu-item" data-section="pagossatcom">Configuracion de Pagos - SATCOM</div>
       <div class="menu-item" data-section="impuestossatcom">Configuracion de Impuestos - SATCOM</div>
       <div class="menu-item" data-section="centrossatcom">Configuracion de Centros de Costo - SATCOM</div>
+      <div class="menu-item" data-section="zonassatcom">Configuracion de Zonas</div>
     </div>
     <div class="app-version" id="appVersion"></div>
   </div>
@@ -319,6 +320,28 @@
       </div>
     </section>
 
+    <!-- Configuracion de Zonas -->
+    <section id="zonassatcom" class="card hidden">
+      <h2>Configuracion de Zonas</h2>
+      <div class="note" style="color:#94a3b8;margin-bottom:8px">
+        Mapeo de codigo de pais (2 letras) a Zona. Haz clic en un encabezado para ordenar; usa los filtros bajo cada columna. Edita directamente en las celdas.
+      </div>
+      <div class="sc-bar">
+        <button id="cs4Save" type="button">Guardar</button>
+        <span id="cs4Status" style="color:#94a3b8"></span>
+      </div>
+      <div class="sc-bar">
+        <input type="search" id="cs4Search" placeholder="Buscar en todas las columnas..." />
+        <button type="button" id="cs4Clear" style="background:#475569">Limpiar filtros</button>
+        <button type="button" id="cs4Add">+ Agregar fila</button>
+        <button type="button" id="cs4Seed" style="background:#475569">Cargar datos del archivo</button>
+        <span class="sc-count" id="cs4Count"></span>
+      </div>
+      <div class="sc-wrap" id="cs4Wrap">
+        <table id="cs4Table"><thead></thead><tbody></tbody></table>
+      </div>
+    </section>
+
     <!-- Artículos -->
     <section id="articulos" class="card hidden">
       <h2>Configuración de Artículos</h2>
@@ -405,7 +428,7 @@
   //   );
 
   // Version de la app: incrementar en cada push
-  const APP_VERSION = 'v2.0.1';
+  const APP_VERSION = 'v2.0.2';
   document.addEventListener('DOMContentLoaded', () => {
     const a = document.getElementById('appVersion'), b = document.getElementById('appVersionTitle');
     if (a) a.textContent = APP_VERSION;
@@ -2338,6 +2361,22 @@ function buildTercerosRows(rows){
         const ccMap  = new Map(centros.rows.map(r => [String(r.centro_costos||'').trim(), String(r.codigo_cc||'').trim()]));
         const impMap = new Map(impuestos.rows.map(r => [String(r.codigo_impuesto||'').trim().toUpperCase(), String(r.codigo_contable||'').trim()]));
 
+        // Zona: pais del cliente (RCOL3) -> codigo de Zona (Configuracion de Zonas)
+        const paisDe = new Map();
+        if (scGrids.rcol3){
+          const c3 = scColIdx(scGrids.rcol3, ['No ident.fis.1','Pais'], 'RCOL3');
+          scGrids.rcol3.rows.forEach(r => {
+            const id = String(r[c3['No ident.fis.1']] ?? '').trim().toUpperCase(), pais = String(r[c3.Pais] ?? '').trim().toUpperCase();
+            if (id && pais) paisDe.set(id, pais);
+          });
+        } else if (!confirm('El archivo RCOL3 no esta cargado: la Zona quedara como 01 en todas las filas. Continuar?')){
+          st.textContent = 'Generacion cancelada.'; return;
+        }
+        const zonas = await initZonasSatcomPage.getData();
+        const zonaMap = new Map(zonas.rows.map(r => [String(r.pais||'').trim().toUpperCase(), String(r.zona||'').trim()]).filter(x => x[0] && x[1]));
+        // sin pais conocido -> 01 (zona generica); pais sin mapeo -> OTR (otros)
+        const zonaDe = nit => { const pais = paisDe.get(String(nit).toUpperCase()); return pais ? (zonaMap.get(pais) || 'OTR') : '01'; };
+
         // Validacion: cargos de RCOL8 sin cuenta contable en Configuracion de Cuentas de Ingreso
         const sinCuenta = [];
         g8.rows.forEach((r, i) => {
@@ -2361,7 +2400,7 @@ function buildTercerosRows(rows){
         });
 
         const cents = x => Math.round(x * 100);
-        const lines = [], rowsOut = [], rowDays = [], miss = new Set(), warn = [];
+        const lines = [], rowsOut = [], rowDays = [], rowCli = [], miss = new Set(), warn = [];
         let sumPos = 0, sumNeg = 0, firstDate = {ymd:'', ym:''};
         const add = (inv, cuenta, c, aux, cc) => {   // c = monto en centavos (entero)
           const row = TRANSAC_TEMPLATE_COLS.slice();
@@ -2371,7 +2410,7 @@ function buildTercerosRows(rows){
           row[row.length - 1] = '14';   // Unidad de Negocio
           if (!row[24]) row[24] = '0.00';   // % de Retencion
           if (c > 0) sumPos += c; else if (c < 0) sumNeg += c;
-          rowsOut.push(row); rowDays.push(inv.fecha.ymd); lines.push(row.join(';'));
+          rowsOut.push(row); rowDays.push(inv.fecha.ymd); rowCli.push(inv.nit); lines.push(row.join(';'));
         };
 
         g4.rows.forEach(r => {
@@ -2460,6 +2499,7 @@ function buildTercerosRows(rows){
             return [ym, fuente, docOf.get(d), d, '0', String(deb / 100), String(cre / 100), 'Contabilizacion Ingreso Opera', '901166587'];
           });
         }
+        xlRows = xlRows.map((r, i) => { const c = r.slice(); c[22] = zonaDe(rowCli[i]); return c; });   // Zona (columna W), solo Excel
         downloadText('Transac_Temp_Zeus - ' + ts + '.txt', lines.join('\n') + '\n');
         downloadText('Document_Temp_Zeus - ' + ts + '.txt', docCols.join(';') + '\n');
         scDownloadExcel(xlRows, xlDocs, 'Transac_Zeus - ' + ts + '.xlsx');
@@ -2471,6 +2511,12 @@ function buildTercerosRows(rows){
         console.error(e); st.textContent = 'Error: ' + e.message;
       }
     }
+
+    const initZonasSatcomPage = createSatcomGrid({
+      prefix:'cs4', table:'satcom_zonas',
+      cols:[{k:'pais', label:'Pais (2 letras)'}, {k:'zona', label:'Zona'}, {k:'descripcion', label:'Descripcion', wide:true}],
+      seed: [{"pais": "", "zona": "01", "descripcion": "zona generica"}, {"pais": "CO", "zona": "169", "descripcion": "COLOMBIA"}, {"pais": "CL", "zona": "211", "descripcion": "CHILE"}, {"pais": "CN", "zona": "215", "descripcion": "CHINA"}, {"pais": "AE", "zona": "244", "descripcion": "EMIRATOS ARABES UNIDOS"}, {"pais": "ES", "zona": "245", "descripcion": "ESPAÑA"}, {"pais": "US", "zona": "249", "descripcion": "Estados Unidos"}, {"pais": "IL", "zona": "383", "descripcion": "ISRAEL"}, {"pais": "NL", "zona": "573", "descripcion": "PAISES BAJOS (HOLANDA)"}, {"pais": "PT", "zona": "607", "descripcion": "Portugal"}, {"pais": "PR", "zona": "611", "descripcion": "PUERTO RICO"}, {"pais": "GB", "zona": "628", "descripcion": "REINO UNIDO"}, {"pais": "", "zona": "OTR", "descripcion": "OTROS"}]
+    });
 
     // ======== NAV / EVENTOS ========
     const menuItems = document.querySelectorAll('.menu-item');
@@ -2494,6 +2540,7 @@ function buildTercerosRows(rows){
       if (id === 'pagossatcom')      initPagosSatcomPage();
       if (id === 'impuestossatcom')  initImpuestosSatcomPage();
       if (id === 'centrossatcom')    initCentrosSatcomPage();
+      if (id === 'zonassatcom')      initZonasSatcomPage();
       if (id === 'inventario')       initInventarioPage();
     }
 
